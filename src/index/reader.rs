@@ -6,6 +6,7 @@ use tantivy::{IndexReader, TantivyDocument, Term};
 use crate::index::model::SourceFileDoc;
 use crate::index::schema::IndexFields;
 
+/// Checks whether the index contains a document for the specified Git ref.
 pub fn exists_by_git_ref(index_reader: &IndexReader, fields: &IndexFields, git_ref: &str) -> bool {
     let doc_id_query =
         TermQuery::new(Term::from_field_text(fields.doc_id, &format!("git_ref:{}", git_ref)), IndexRecordOption::Basic);
@@ -16,11 +17,12 @@ pub fn exists_by_git_ref(index_reader: &IndexReader, fields: &IndexFields, git_r
     !top_docs.is_empty()
 }
 
+/// Finds a source file document by its unique ID.
 pub fn find_document_by_id(index_reader: &IndexReader, fields: &IndexFields, id: &str) -> Option<SourceFileDoc> {
     let doc_id_query = TermQuery::new(Term::from_field_text(fields.doc_id, id), IndexRecordOption::Basic);
     let query = BooleanQuery::new(vec![(Occur::Must, Box::new(doc_id_query))]);
 
-    // Exécuter la recherche et reconstruire les SourceFileDoc
+    // Run the search and reconstruct the source file document.
     let searcher = index_reader.searcher();
     let top_docs = searcher.search(&query, &TopDocs::with_limit(5).order_by_score()).unwrap();
 
@@ -32,6 +34,7 @@ pub fn find_document_by_id(index_reader: &IndexReader, fields: &IndexFields, id:
     None
 }
 
+/// Finds source file documents matching both a fully qualified class name and Git ref.
 pub fn find_document_by_fqcn_and_git_ref(
     index_reader: &IndexReader,
     fields: &IndexFields,
@@ -43,7 +46,7 @@ pub fn find_document_by_fqcn_and_git_ref(
 
     let query = BooleanQuery::new(vec![(Occur::Must, Box::new(fqcn_query)), (Occur::Must, Box::new(ref_query))]);
 
-    // Exécuter la recherche et reconstruire les SourceFileDoc
+    // Run the search and reconstruct the source file documents.
     let searcher = index_reader.searcher();
     let top_docs = searcher.search(&query, &TopDocs::with_limit(5).order_by_score()).unwrap();
 

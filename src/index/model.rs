@@ -4,39 +4,41 @@ use tantivy::schema::Value;
 
 use crate::index::schema::IndexFields;
 
+/// Source file metadata and content stored in the search index.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceFileDoc {
-    /// Clé unique de déduplication : "{project_id}:{file_path}:{blob_sha}"
-    /// Sert de clé primaire pour `delete_term()` lors des mises à jour.
+    /// Unique deduplication key in the form `{project_id}:{file_path}:{blob_sha}`.
+    /// Used as the primary key when replacing documents in the index.
     pub doc_id: String,
 
-    /// ID numérique du projet dans GitLab (ex: 142)
+    /// Numeric GitLab project ID (e.g., `142`).
     pub project_id: u64,
 
-    /// Checksum Git du contenu du fichier (ex: "a1b2c3d4e5f6...")
+    /// Git checksum of the file contents.
     pub blob_sha: String,
 
-    /// Chemin complet dans le dépôt (ex: "src/main/scala/utils/Helpers.scala")
+    /// Full path of the file within the repository.
     pub file_path: String,
 
-    /// Nom seul du fichier (ex: "Helpers.scala") -> fallback si classe anonyme Scala
+    /// File name, used as a fallback for anonymous Scala classes.
     pub file_name: String,
 
-    /// Contenu du fichier.
+    /// Contents of the source file.
     pub file_content: String,
 
-    /// Liste des noms complets (package + classe/objet/trait) déclarés dans ce fichier
-    /// Multi-valué car un fichier Scala contient souvent plusieurs classes/objets !
-    /// FQCN = Fully Qualified Class Name
-    /// Ex: ["com.toto.a.b.c.StringUtils", "com.toto.a.b.c.StringUtils$"]
+    /// Fully qualified names (package plus class/object/trait) declared in this file.
+    /// Multiple values are supported because a Scala file can declare several types.
+    /// FQCN means Fully Qualified Class Name.
     pub fqcns: Vec<String>,
 
-    /// Liste des branches et tags pointant vers cette version exacte du fichier
-    /// Ex: ["main", "v1.2.0", "v1.2.1"]
+    /// Branches and tags that point to this exact version of the file.
     pub git_refs: Vec<String>,
 }
 
 impl SourceFileDoc {
+    /// Reconstructs a source file document from a Tantivy document.
+    ///
+    /// Returns `None` if a required field is missing or has an unexpected type.
     pub fn from_tantivy_doc(doc: &TantivyDocument, fields: &IndexFields) -> Option<Self> {
         Some(Self {
             doc_id: doc.get_first(fields.doc_id)?.as_str()?.to_string(),
@@ -46,7 +48,7 @@ impl SourceFileDoc {
             file_name: doc.get_first(fields.file_name)?.as_str()?.to_string(),
             file_content: doc.get_first(fields.file_content)?.as_str()?.to_string(),
 
-            // get_all() récupère toutes les valeurs ajoutées en boucle
+            // Read all values added for these multi-valued fields.
             fqcns: doc.get_all(fields.fqcns).filter_map(|v| v.as_str().map(String::from)).collect(),
             git_refs: doc
                 .get_all(fields.git_refs)
@@ -55,11 +57,12 @@ impl SourceFileDoc {
         })
     }
 
+    /// Converts this source file document into a Tantivy document.
     pub fn to_tantivy_doc(&self, fields: &IndexFields) -> TantivyDocument {
-        // 1. On crée un document vide
+        // 1. Create an empty document.
         let mut doc = TantivyDocument::default();
 
-        // 2. On ajoute les champs simples
+        // 2. Add the single-valued fields.
         doc.add_text(fields.doc_id, &self.doc_id);
         doc.add_u64(fields.project_id, self.project_id);
         doc.add_text(fields.blob_sha, &self.blob_sha);
@@ -67,7 +70,7 @@ impl SourceFileDoc {
         doc.add_text(fields.file_name, &self.file_name);
         doc.add_text(fields.file_content, &self.file_content);
 
-        // 3. On boucle sur les Vec<String> pour ajouter chaque valeur individuellement
+        // 3. Add each value in the multi-valued fields.
         for fqcn in &self.fqcns {
             doc.add_text(fields.fqcns, fqcn);
         }

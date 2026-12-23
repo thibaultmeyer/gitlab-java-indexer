@@ -1,6 +1,7 @@
 #[cfg(target_os = "windows")]
 extern crate winres;
 
+/// Embeds the application icon in Windows builds.
 fn main() {
     #[cfg(target_os = "windows")]
     {
