@@ -25,6 +25,9 @@ fn default_writer_memory_budget_in_bytes() -> usize {
 impl Default for IndexConfig {
     /// Creates an index configuration using the default storage path and memory budget.
     fn default() -> Self {
-        Self { data_path: default_data_path(), writer_memory_budget_in_bytes: default_writer_memory_budget_in_bytes() }
+        Self {
+            data_path: default_data_path(),
+            writer_memory_budget_in_bytes: default_writer_memory_budget_in_bytes(),
+        }
     }
 }

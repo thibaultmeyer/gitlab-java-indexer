@@ -22,8 +22,20 @@ pub struct AppConfig {
 impl AppConfig {
     /// Loads configuration from `.env`, TOML files, and environment variables.
     ///
-    /// `config.local.toml` is only loaded in debug builds. Environment variables
-    /// prefixed with `APP__` override values from the configuration files.
+    /// Sources are merged in the following order of precedence (later sources override earlier ones):
+    /// 1. `config.toml` (optional)
+    /// 2. `config.local.toml` (optional, loaded only in debug builds)
+    /// 3. Environment variables (including variables loaded from a `.env` file) prefixed with `APP__`,
+    ///    using `__` as a nested key separator and `,` as a list separator (e.g., `APP__HTTP__PORT=3000`).
+    ///
+    /// # Returns
+    ///
+    /// An [`AppConfig`] instance populated with the resolved settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigError`] if a configuration file cannot be parsed or if the merged
+    /// values fail to deserialize into [`AppConfig`].
     pub fn new() -> Result<Self, ConfigError> {
         dotenvy::dotenv().ok();
 

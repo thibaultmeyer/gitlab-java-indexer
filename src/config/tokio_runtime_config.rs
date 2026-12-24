@@ -27,6 +27,9 @@ fn default_max_blocking_threads() -> usize {
 impl Default for TokioRuntimeConfig {
     /// Creates a runtime configuration using the system-based defaults.
     fn default() -> Self {
-        Self { worker_threads: default_worker_threads(), max_blocking_threads: default_max_blocking_threads() }
+        Self {
+            worker_threads: default_worker_threads(),
+            max_blocking_threads: default_max_blocking_threads(),
+        }
     }
 }

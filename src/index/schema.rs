@@ -1,6 +1,7 @@
 use tantivy::schema::{Field, INDEXED, STORED, STRING, Schema};
 
 /// Tantivy field handles used to build queries and documents.
+#[derive(Clone)]
 pub struct IndexFields {
     /// Field containing each source document's unique ID.
     pub doc_id: Field,
@@ -38,7 +39,8 @@ pub fn build_index_schema() -> (Schema, IndexFields) {
     let git_refs = schema_builder.add_text_field("git_refs", STRING | STORED);
 
     let schema = schema_builder.build();
-    let fields = IndexFields { doc_id, project_id, blob_sha, file_path, file_name, file_content, fqcns, git_refs };
+    let fields =
+        IndexFields { doc_id, project_id, blob_sha, file_path, file_name, file_content, fqcns, git_refs };
 
     (schema, fields)
 }
