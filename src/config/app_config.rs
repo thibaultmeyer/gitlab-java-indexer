@@ -1,18 +1,22 @@
 use config::{Config, ConfigError, Environment, File};
 use serde::Deserialize;
 
-use crate::config::{HttpConfig, IndexConfig, TokioRuntimeConfig};
+use crate::config::{CrawlerConfig, HttpConfig, IndexConfig, TokioRuntimeConfig};
 
 /// Top-level application configuration.
 #[derive(Debug, Deserialize)]
 pub struct AppConfig {
-    /// Tantivy index configuration.
+    /// Crawler configuration.
     #[serde(default)]
-    pub index: IndexConfig,
+    pub crawler: CrawlerConfig,
 
     /// HTTP server configuration.
     #[serde(default)]
     pub http: HttpConfig,
+
+    /// Tantivy index configuration.
+    #[serde(default)]
+    pub index: IndexConfig,
 
     /// Tokio runtime configuration.
     #[serde(default)]

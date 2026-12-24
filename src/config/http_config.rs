@@ -23,7 +23,7 @@ fn default_port() -> usize {
 }
 
 impl Default for HttpConfig {
-    /// Creates an HTTP configuration using the default address and port.
+    /// Creates an HTTP configuration using the default values.
     fn default() -> Self {
         Self { host: default_host(), port: default_port() }
     }

@@ -36,9 +36,17 @@ pub struct SourceFileDoc {
 }
 
 impl SourceFileDoc {
-    /// Reconstructs a source file document from a Tantivy document.
+    /// Reconstructs a [`SourceFileDoc`] from a retrieved [`TantivyDocument`].
     ///
-    /// Returns `None` if a required field is missing or has an unexpected type.
+    /// # Arguments
+    ///
+    /// * `doc` - The raw Tantivy document fetched from the index.
+    /// * `fields` - The schema field definitions used to extract each field value.
+    ///
+    /// # Returns
+    ///
+    /// `Some(SourceFileDoc)` if all required single-valued fields are present with their
+    /// expected types, or `None` if any required field is missing or malformed.
     pub fn from_tantivy_doc(doc: &TantivyDocument, fields: &IndexFields) -> Option<Self> {
         Some(Self {
             doc_id: doc.get_first(fields.doc_id)?.as_str()?.to_string(),
@@ -48,7 +56,7 @@ impl SourceFileDoc {
             file_name: doc.get_first(fields.file_name)?.as_str()?.to_string(),
             file_content: doc.get_first(fields.file_content)?.as_str()?.to_string(),
 
-            // Read all values added for these multi-valued fields.
+            // Read all values added for these multivalued fields.
             fqcns: doc.get_all(fields.fqcns).filter_map(|v| v.as_str().map(String::from)).collect(),
             git_refs: doc
                 .get_all(fields.git_refs)
@@ -57,7 +65,15 @@ impl SourceFileDoc {
         })
     }
 
-    /// Converts this source file document into a Tantivy document.
+    /// Serializes this [`SourceFileDoc`] into a [`TantivyDocument`] ready for indexing.
+    ///
+    /// # Arguments
+    ///
+    /// * `fields` - The schema field definitions used to map struct attributes to index fields.
+    ///
+    /// # Returns
+    ///
+    /// A populated [`TantivyDocument`] containing both single-valued and multivalued fields.
     pub fn to_tantivy_doc(&self, fields: &IndexFields) -> TantivyDocument {
         // 1. Create an empty document.
         let mut doc = TantivyDocument::default();
@@ -70,7 +86,7 @@ impl SourceFileDoc {
         doc.add_text(fields.file_name, &self.file_name);
         doc.add_text(fields.file_content, &self.file_content);
 
-        // 3. Add each value in the multi-valued fields.
+        // 3. Add each value in the multivalued fields.
         for fqcn in &self.fqcns {
             doc.add_text(fields.fqcns, fqcn);
         }

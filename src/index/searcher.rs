@@ -10,7 +10,7 @@ use crate::index::schema::IndexFields;
 /// and verify commit/reference metadata.
 pub struct Searcher {
     fields: IndexFields,
-    index_reader: IndexReader,
+    reader: IndexReader,
 }
 
 impl Searcher {
@@ -19,9 +19,9 @@ impl Searcher {
     /// # Arguments
     ///
     /// * `fields` - The schema field definitions used to construct queries and deserialize documents.
-    /// * `index_reader` - The Tantivy reader providing access to the underlying search index.
-    pub fn new(fields: IndexFields, index_reader: IndexReader) -> Self {
-        Self { fields, index_reader }
+    /// * `reader` - The Tantivy reader providing access to the underlying search index.
+    pub fn new(fields: IndexFields, reader: IndexReader) -> Self {
+        Self { fields, reader }
     }
 
     /// Checks whether a Git reference for a given project exists in the index as a formatted document ID.
@@ -46,7 +46,7 @@ impl Searcher {
             TermQuery::new(Term::from_field_text(self.fields.doc_id, &doc_id), IndexRecordOption::Basic);
         let query = BooleanQuery::new(vec![(Occur::Must, Box::new(doc_id_query))]);
 
-        let searcher = self.index_reader.searcher();
+        let searcher = self.reader.searcher();
         let top_docs = searcher.search(&query, &TopDocs::with_limit(1).order_by_score()).unwrap();
         !top_docs.is_empty()
     }
@@ -71,7 +71,7 @@ impl Searcher {
         let query = BooleanQuery::new(vec![(Occur::Must, Box::new(doc_id_query))]);
 
         // Run the search and reconstruct the source file document.
-        let searcher = self.index_reader.searcher();
+        let searcher = self.reader.searcher();
         let top_docs = searcher.search(&query, &TopDocs::with_limit(1).order_by_score()).unwrap();
 
         if let Some(s) = top_docs.first() {
@@ -107,7 +107,7 @@ impl Searcher {
             BooleanQuery::new(vec![(Occur::Must, Box::new(fqcn_query)), (Occur::Must, Box::new(ref_query))]);
 
         // Run the search and reconstruct the source file documents.
-        let searcher = self.index_reader.searcher();
+        let searcher = self.reader.searcher();
         let top_docs = searcher.search(&query, &TopDocs::with_limit(10).order_by_score()).unwrap();
 
         let mut docs: Vec<SourceFileDoc> = Vec::new();

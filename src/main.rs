@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info};
 use tracing_subscriber::{EnvFilter, fmt};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, CrawlerConfig};
 use crate::index::model::SourceFileDoc;
 use crate::index::{Indexer, Searcher};
 use crate::parser::java;
@@ -51,15 +51,7 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
     });
 
     // Start the crawler.
-    // let index_reader = Arc::new(
-    // index
-    // .reader_builder()
-    // .reload_policy(ReloadPolicy::OnCommitWithDelay)
-    // .try_into()?,
-    // );
-    // let mut index_writer = index.writer(app_config.index.writer_memory_budget_in_bytes)?;
     let crawler_cancellation_token = cancellation_token.clone();
-    // let s = fields.clone();
     let searcher_crawler = searcher.clone();
     let crawler_task = tokio::spawn(async move {
         let mut interval = time::interval(Duration::from_hours(12));
@@ -71,7 +63,7 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
                     break;
                 }
                 _ = interval.tick() => {
-                    if let Err(error) = crawl(&searcher_crawler, &mut indexer, &crawler_cancellation_token).await {
+                    if let Err(error) = crawl(&searcher_crawler, &mut indexer, &crawler_cancellation_token, &app_config.crawler).await {
                         error!(%error, "Crawler run failed");
                     }
                 }
@@ -80,8 +72,6 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
     });
 
     // Start the HTTP server.
-    // let app_state = AppState { index_reader, fields };
-
     let http_config = app_config.http;
     let http_cancellation_token = cancellation_token.clone();
     let http_task = tokio::spawn(async move {
@@ -115,11 +105,13 @@ async fn crawl(
     searcher: &Arc<Searcher>,
     indexer: &mut Indexer,
     crawler_cancellation_token: &CancellationToken,
+    crawler_config: &CrawlerConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let gitlab_token = "glpat-iKGdg1itPIo43pwRigR11mM6MQpvOjEKdToyaGplDg.01.1604c744j";
-    let client = GitlabBuilder::new("gitlab.com", gitlab_token).build_async().await?;
+    let client = GitlabBuilder::new(&crawler_config.gitlab_host, &crawler_config.gitlab_token)
+        .build_async()
+        .await?;
 
-    let project_id = 90636983;
+    let project_id = crawler_config.gitlab_project;
 
     let tag_endpoint = Tags::builder().project(project_id).build()?;
     let Some(tags): Option<Vec<TagEntry>> = query_with_rate_limit_async(
@@ -164,20 +156,17 @@ async fn crawl(
             }
 
             if entry.entry_type.eq("blob") && entry.path.ends_with(".java") {
-                // Extraction de tous les fqcns
-
-                // Récupération d'un document existant (s'il existe)
+                // Retrieve existing documents (if applicable)
                 let document_id = format!("{}:{}:{}", project_id, entry.path, entry.id);
                 if let Some(mut document) = searcher.find_source_file_doc_by_id(&document_id) {
-                    // Mise à jour du document existant
+                    // Update existing document
                     if !document.git_refs.contains(&tag.name) {
                         document.git_refs.push(tag.name.clone());
                         indexer.index_source_file_doc(&document);
                         debug!(project_id, tag = &tag.name, path = entry.path, "Index updated");
                     }
                 } else {
-                    // Nouveau document
-                    // Récupération du fichier sur GitLab
+                    // New document
                     let blob_endpoint = projects::repository::files::FileRaw::builder()
                         .project(project_id)
                         .ref_(&tag.name)
@@ -212,7 +201,7 @@ async fn crawl(
 
                 indexed_doc_before_commit -= 1;
                 if indexed_doc_before_commit <= 0 {
-                    // Valider (commit) les ajouts pour les rendre visibles à la recherche
+                    // Intermediate commit
                     indexer.commit()?;
                     indexed_doc_before_commit = 50;
                 }
@@ -220,11 +209,11 @@ async fn crawl(
         }
 
         if !crawler_cancellation_token.is_cancelled() {
-            // Marque la git_ref comme indexée
+            // Mark git_ref as fully scanned
             indexer.mark_git_ref_as_scanned(project_id, &tag.name);
         }
 
-        // Valider (commit) les ajouts pour les rendre visibles à la recherche
+        // Commit left elements
         indexer.commit()?;
     }
 

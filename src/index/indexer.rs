@@ -7,8 +7,8 @@ use crate::index::schema::IndexFields;
 /// adding source file documents and tracking scanned Git references.
 pub struct Indexer {
     fields: IndexFields,
-    // If used by multiple threads: Mutex<IndexWriter> + self.index_writer.lock()?.xxxx()
-    index_writer: IndexWriter,
+    // If used by multiple threads: Mutex<IndexWriter> + self.writer.lock()?.xxxx()
+    writer: IndexWriter,
 }
 
 impl Indexer {
@@ -17,9 +17,9 @@ impl Indexer {
     /// # Arguments
     ///
     /// * `fields` - The schema field definitions used to serialize documents and construct terms.
-    /// * `index_writer` - The Tantivy writer used to add and delete documents in the index.
-    pub fn new(fields: IndexFields, index_writer: IndexWriter) -> Self {
-        Self { fields, index_writer }
+    /// * `writer` - The Tantivy writer used to add and delete documents in the index.
+    pub fn new(fields: IndexFields, writer: IndexWriter) -> Self {
+        Self { fields, writer }
     }
 
     /// Commits all pending additions and deletions to the Tantivy index, making them
@@ -33,7 +33,7 @@ impl Indexer {
     ///
     /// Panics if committing changes to the underlying `IndexWriter` fails.
     pub fn commit(&mut self) -> Result<Opstamp, TantivyError> {
-        self.index_writer.commit()
+        self.writer.commit()
     }
 
     /// Indexes a source file document, replacing any existing document with the same ID.
@@ -51,7 +51,7 @@ impl Indexer {
     pub fn index_source_file_doc(&self, document: &SourceFileDoc) {
         self.delete_document_by_id(&document.doc_id);
 
-        self.index_writer.add_document(document.to_tantivy_doc(&self.fields)).unwrap();
+        self.writer.add_document(document.to_tantivy_doc(&self.fields)).unwrap();
     }
 
     /// Marks a specific Git reference for a project as scanned in the index.
@@ -72,7 +72,7 @@ impl Indexer {
         let doc_id = format!("scanned:{project_id}:{git_ref}");
 
         self.delete_document_by_id(&doc_id);
-        self.index_writer.add_document(doc!(self.fields.doc_id => doc_id)).unwrap();
+        self.writer.add_document(doc!(self.fields.doc_id => doc_id)).unwrap();
     }
 
     /// Deletes document matching the specified `doc_id` from the index.
@@ -82,6 +82,6 @@ impl Indexer {
     /// * `document_id` - The exact identifier stored in the `doc_id` field to remove.
     fn delete_document_by_id(&self, document_id: &str) {
         let term = Term::from_field_text(self.fields.doc_id, document_id);
-        self.index_writer.delete_term(term);
+        self.writer.delete_term(term);
     }
 }

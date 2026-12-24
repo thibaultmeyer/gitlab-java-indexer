@@ -5,23 +5,38 @@ use tantivy::schema::{Field, INDEXED, STORED, STRING, Schema};
 pub struct IndexFields {
     /// Field containing each source document's unique ID.
     pub doc_id: Field,
+
     /// Field containing the GitLab project ID.
     pub project_id: Field,
+
     /// Field containing the file's Git blob SHA.
     pub blob_sha: Field,
+
     /// Field containing the file's repository path.
     pub file_path: Field,
+
     /// Field containing the file name.
     pub file_name: Field,
+
     /// Field containing the source file contents.
     pub file_content: Field,
+
     /// Field containing fully qualified type names.
     pub fqcns: Field,
+
     /// Field containing the associated branches and tags.
     pub git_refs: Field,
 }
 
-/// Builds the Tantivy schema and returns its corresponding field handles.
+/// Builds the Tantivy [`Schema`] for source file documents and returns its corresponding [`IndexFields`].
+///
+/// Exact-match text fields use the `STRING` option to avoid tokenization, while `file_content`
+/// is marked `STORED` only so its raw text can be retrieved without bloating the inverted index.
+///
+/// # Returns
+///
+/// A tuple `(Schema, IndexFields)` containing the compiled Tantivy schema and the field handles
+/// mapped to each defined field.
 pub fn build_index_schema() -> (Schema, IndexFields) {
     let mut schema_builder = Schema::builder();
 
