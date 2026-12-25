@@ -2,8 +2,35 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-/// Extracts all fully qualified class names (classes, records, interfaces, and enums,
-/// including nested types) from a Java source file.
+/// Extracts all fully qualified type names (classes, records, interfaces, annotations,
+/// and enums, including nested types) from a Java source file.
+///
+/// Strips comments and string literals before scanning for package and type declarations,
+/// then tracks brace depth to reconstruct JVM-style nested names separated by `$`
+/// (e.g., `com.example.Outer$Inner`).
+///
+/// # Arguments
+///
+/// * `source` - The raw Java source code to analyse.
+///
+/// # Returns
+///
+/// A vector of fully qualified class names (FQCNs) in order of declaration.
+/// If no `package` declaration is present, unqualified type names are returned.
+///
+/// # Examples
+///
+/// ```
+/// let code = r#"
+///     package com.example;
+///     public class Outer {
+///         public record Inner(int id) {}
+///     }
+/// "#;
+///
+/// let types = extract_all(code);
+/// assert_eq!(types, vec!["com.example.Outer", "com.example.Outer\$Inner"]);
+/// ```
 pub fn extract_all(source: &str) -> Vec<String> {
     // Compile each regular expression only once.
     static PKG_RE: OnceLock<Regex> = OnceLock::new();
@@ -19,16 +46,16 @@ pub fn extract_all(source: &str) -> Vec<String> {
         .unwrap()
     });
 
-    // 1. Strip comments and string literals to avoid false positives.
+    // Strip comments and string literals to avoid false positives.
     let cleaned = strip_comments_and_strings(source);
 
-    // 2. Extract the package name, if present.
+    // Extract the package name, if present.
     let package_prefix = pkg_re
         .captures(&cleaned)
         .and_then(|cap| cap.get(1))
         .map(|m| m.as_str().to_string());
 
-    // 3. Track brace depth to handle nested types.
+    // Track brace depth to handle nested types.
     let mut fqcns = Vec::new();
     // Active type stack: (type name, brace depth at declaration).
     let mut type_stack: Vec<(String, usize)> = Vec::new();
@@ -79,8 +106,19 @@ pub fn extract_all(source: &str) -> Vec<String> {
     fqcns
 }
 
-/// Replaces comments (`//`, `/* */`) and string/character literals with spaces,
-/// while preserving braces and newline positions.
+/// Strips comments (`//`, `/* */`) and string/character literals from Java source code.
+///
+/// Replaces literals with whitespace while preserving newline characters and structural
+/// braces so downstream regex matching and scope tracking remain accurate without
+/// triggering false positives.
+///
+/// # Arguments
+///
+/// * `src` - The raw Java source code to sanitize.
+///
+/// # Returns
+///
+/// A sanitized copy of `src` with comments removed and literals blanked out.
 fn strip_comments_and_strings(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();

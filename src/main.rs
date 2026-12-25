@@ -1,31 +1,29 @@
 pub(crate) mod config;
+pub(crate) mod crawler;
 pub(crate) mod index;
 pub(crate) mod parser;
+pub(crate) mod restapi;
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use axum::extract::State;
-use axum::routing::post;
-use axum::{Json, Router};
-use gitlab::api::projects::repository::tags::Tags;
-use gitlab::api::{ApiError, AsyncClient, AsyncQuery, projects};
-use gitlab::{GitlabBuilder, api};
-use http::StatusCode;
-use serde::Deserialize;
-use tantivy::doc;
-use tokio::time::MissedTickBehavior;
-use tokio::{signal, time};
+use tokio::signal;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info};
+use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
 
-use crate::config::{AppConfig, CrawlerConfig};
-use crate::index::model::SourceFileDoc;
-use crate::index::{Indexer, Searcher};
-use crate::parser::java;
+use crate::config::AppConfig;
+use crate::crawler::create_crawler;
+use crate::restapi::create_http_server;
 
-/// Initializes the application and starts its asynchronous runtime.
+/// Application entry point.
+///
+/// Sets up global tracing, loads the application configuration, builds the multithreaded
+/// Tokio runtime, and blocks on the main asynchronous execution loop.
+///
+/// # Errors
+///
+/// Returns an error if the configuration fails to load or if the asynchronous runtime
+/// exits with an error.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     initialize_tracing();
     info!("Initializing application");
@@ -37,8 +35,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Asynchronous runtime.
+///
+/// # Arguments
+///
+/// * `app_config` - Configuration settings for the index, crawler, and HTTP server.
+///
+/// # Errors
+///
+/// Returns an error if the search index fails to open or create, or if either the
+/// crawler or HTTP server task panics or fails to join.
 async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut indexer, searcher) = index::create_or_open_index(&app_config.index)?;
+    let (indexer, searcher) = index::create_or_open_index(&app_config.index)?;
     let searcher = Arc::new(searcher);
 
     // Handle application shutdown signals.
@@ -51,48 +58,14 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
     });
 
     // Start the crawler.
-    let crawler_cancellation_token = cancellation_token.clone();
-    let searcher_crawler = searcher.clone();
-    let crawler_task = tokio::spawn(async move {
-        let mut interval = time::interval(Duration::from_hours(12));
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-        loop {
-            tokio::select! {
-                _ = crawler_cancellation_token.cancelled() => {
-                    break;
-                }
-                _ = interval.tick() => {
-                    if let Err(error) = crawl(&searcher_crawler, &mut indexer, &crawler_cancellation_token, &app_config.crawler).await {
-                        error!(%error, "Crawler run failed");
-                    }
-                }
-            }
-        }
-    });
+    let crawler = create_crawler(app_config.crawler, cancellation_token.clone(), indexer, searcher.clone());
+    let crawler_task = tokio::spawn(crawler);
 
     // Start the HTTP server.
-    let http_config = app_config.http;
-    let http_cancellation_token = cancellation_token.clone();
-    let http_task = tokio::spawn(async move {
-        // Register routes.
-        let router = Router::new()
-            .route("/api/v1/search", post(search_document_handler))
-            .with_state(searcher);
-        // TODO: Add more routes.
+    let http_server = create_http_server(app_config.http, cancellation_token.clone(), searcher);
+    let http_task = tokio::spawn(http_server);
 
-        let listener = tokio::net::TcpListener::bind(format!("{}:{}", http_config.host, http_config.port))
-            .await
-            .unwrap();
-        info!("Listening on: {}", listener.local_addr().unwrap());
-
-        axum::serve(listener, router)
-            .with_graceful_shutdown(http_cancellation_token.cancelled_owned())
-            .await
-            .unwrap()
-    });
-
-    // Wait for both tasks to finish.
+    // Wait for both tasks (crawler, http) to finish.
     let (crawler_res, http_res) = tokio::join!(crawler_task, http_task);
     http_res?;
     crawler_res?;
@@ -101,145 +74,24 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-async fn crawl(
-    searcher: &Arc<Searcher>,
-    indexer: &mut Indexer,
-    crawler_cancellation_token: &CancellationToken,
-    crawler_config: &CrawlerConfig,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = GitlabBuilder::new(&crawler_config.gitlab_host, &crawler_config.gitlab_token)
-        .build_async()
-        .await?;
-
-    let project_id = crawler_config.gitlab_project;
-
-    let tag_endpoint = Tags::builder().project(project_id).build()?;
-    let Some(tags): Option<Vec<TagEntry>> = query_with_rate_limit_async(
-        &api::paged(tag_endpoint, api::Pagination::All),
-        &client,
-        crawler_cancellation_token,
-    )
-    .await?
-    else {
-        return Ok(());
-    };
-
-    for tag in tags {
-        if crawler_cancellation_token.is_cancelled() {
-            break;
-        } else if searcher.is_git_ref_scanned(project_id, &tag.name) {
-            continue;
-        }
-
-        let tree_endpoint = projects::repository::Tree::builder()
-            .project(project_id)
-            .ref_(&tag.name)
-            .recursive(true)
-            .build()?;
-
-        // TODO: api::Pagination::All c'est pourri, il faut faire des page de 100 éléments et itérer dessus
-        info!("Indexing project {} ({})", project_id, tag.name);
-        let Some(entries): Option<Vec<TreeEntry>> = query_with_rate_limit_async(
-            &api::paged(tree_endpoint, api::Pagination::All),
-            &client,
-            crawler_cancellation_token,
-        )
-        .await?
-        else {
-            return Ok(());
-        };
-
-        let mut indexed_doc_before_commit = 50;
-        for entry in entries {
-            if crawler_cancellation_token.is_cancelled() {
-                break;
-            }
-
-            if entry.entry_type.eq("blob") && entry.path.ends_with(".java") {
-                // Retrieve existing documents (if applicable)
-                let document_id = format!("{}:{}:{}", project_id, entry.path, entry.id);
-                if let Some(mut document) = searcher.find_source_file_doc_by_id(&document_id) {
-                    // Update existing document
-                    if !document.git_refs.contains(&tag.name) {
-                        document.git_refs.push(tag.name.clone());
-                        indexer.index_source_file_doc(&document);
-                        debug!(project_id, tag = &tag.name, path = entry.path, "Index updated");
-                    }
-                } else {
-                    // New document
-                    let blob_endpoint = projects::repository::files::FileRaw::builder()
-                        .project(project_id)
-                        .ref_(&tag.name)
-                        .file_path(&entry.path)
-                        .build()?;
-
-                    let Some(raw_bytes) = query_with_rate_limit_async(
-                        &api::raw(blob_endpoint),
-                        &client,
-                        crawler_cancellation_token,
-                    )
-                    .await?
-                    else {
-                        return Ok(());
-                    };
-                    let content = String::from_utf8_lossy(&raw_bytes);
-
-                    let fqcns = java::extract_all(&content);
-                    let document = SourceFileDoc {
-                        doc_id: document_id,
-                        project_id,
-                        blob_sha: entry.id,
-                        file_name: entry.path.split("/").last().unwrap().to_owned(),
-                        file_path: entry.path.clone(),
-                        file_content: content.to_string(),
-                        fqcns,
-                        git_refs: vec![tag.name.to_owned()],
-                    };
-                    indexer.index_source_file_doc(&document);
-                    debug!(project_id, tag = &tag.name, path = entry.path, "Index created");
-                }
-
-                indexed_doc_before_commit -= 1;
-                if indexed_doc_before_commit <= 0 {
-                    // Intermediate commit
-                    indexer.commit()?;
-                    indexed_doc_before_commit = 50;
-                }
-            }
-        }
-
-        if !crawler_cancellation_token.is_cancelled() {
-            // Mark git_ref as fully scanned
-            indexer.mark_git_ref_as_scanned(project_id, &tag.name);
-        }
-
-        // Commit left elements
-        indexer.commit()?;
-    }
-
-    Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-struct TreeEntry {
-    id: String,   // C'est le blob_sha !
-    path: String, // Ex: "src/main/scala/utils/Helpers.scala"
-    #[serde(rename = "type")]
-    entry_type: String, // "blob" (fichier) ou "tree" (dossier)
-}
-
-#[derive(Debug, Deserialize)]
-struct TagEntry {
-    name: String,
-}
-
-/// Initializes tracing using the default filter or the `RUST_LOG` environment variable.
+/// Initializes the global `tracing` subscriber for structured logging.
+///
+/// Configures log filtering via the `RUST_LOG` environment variable, falling back
+/// to the `info` level if unset or invalid. Target module paths are omitted from output.
 fn initialize_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt().with_env_filter(filter).with_target(false).init();
 }
 
-/// Builds a Tokio runtime using the configured thread limits.
+/// Builds and configures the multithreaded Tokio runtime.
+///
+/// # Arguments
+///
+/// * `app_config` - Application configuration containing thread pool limits.
+///
+/// # Panics
+///
+/// Panics if the underlying OS threads or Tokio runtime cannot be initialized.
 fn initialize_tokio_runtime(app_config: &AppConfig) -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .thread_name("tokio-rt")
@@ -250,7 +102,14 @@ fn initialize_tokio_runtime(app_config: &AppConfig) -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Waits for Ctrl+C or, on Unix, a SIGTERM signal.
+/// Asynchronously waits for an OS termination signal to trigger a graceful shutdown.
+///
+/// Listens for `Ctrl+C` (`SIGINT`) on all platforms, and additionally listens for
+/// `SIGTERM` on Unix-like systems.
+///
+/// # Panics
+///
+/// Panics if the process fails to register the OS signal handlers.
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c().await.expect("Can't listen for Ctrl+C");
@@ -270,111 +129,5 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
-    }
-}
-
-/// Search parameters for looking up a Java class in a Git ref.
-#[derive(Deserialize, Debug)]
-struct SearchJavaClassPayload {
-    /// Fully qualified name of the Java type to find.
-    fqcn: String,
-    /// Branch or tag in which to search.
-    git_ref: String,
-}
-
-/// Returns the source code for the requested class, or a not-found response.
-async fn search_document_handler(
-    State(searcher): State<Arc<Searcher>>,
-    Json(request): Json<SearchJavaClassPayload>,
-) -> (StatusCode, String) {
-    // let source_docs = find_document_by_fqcn_and_git_ref(
-    // &state.index_reader,
-    // &state.fields,
-    // &request.fqcn,
-    // &request.git_ref,
-    // );
-
-    let source_docs = searcher.find_source_file_doc_by_fqcn_and_git_ref(&request.fqcn, &request.git_ref);
-    if let Some(source_doc) = source_docs.into_iter().next() {
-        return (StatusCode::OK, source_doc.file_content);
-    }
-
-    (StatusCode::NOT_FOUND, format!("{} for git_ref={} does not exist", request.fqcn, request.git_ref))
-}
-
-async fn query_with_rate_limit_async<E, T, C>(
-    endpoint: &E,
-    client: &C,
-    crawler_cancellation_token: &CancellationToken,
-) -> Result<Option<T>, ApiError<C::Error>>
-where
-    E: AsyncQuery<T, C> + Sync,
-    C: AsyncClient + Sync,
-    T: Send,
-{
-    let max_retries = 3;
-    let mut attempts = 0;
-
-    loop {
-        let Some(result) =
-            run_until_cancelled(crawler_cancellation_token, endpoint.query_async(client)).await
-        else {
-            return Ok(None);
-        };
-
-        match result {
-            Ok(res) => return Ok(Some(res)),
-            Err(ApiError::GitlabService { status: StatusCode::TOO_MANY_REQUESTS, .. })
-                if attempts < max_retries =>
-            {
-                attempts += 1;
-                let wait_secs = 30 * attempts as u64;
-                debug!("GitLab rate limit reached. Retrying in {wait_secs}s ({attempts}/{max_retries})...");
-                let retry_delay = time::sleep(Duration::from_secs(wait_secs));
-                if run_until_cancelled(crawler_cancellation_token, retry_delay).await.is_none() {
-                    return Ok(None);
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-async fn run_until_cancelled<T>(
-    cancellation_token: &CancellationToken,
-    future: impl Future<Output = T>,
-) -> Option<T> {
-    tokio::select! {
-        biased;
-        _ = cancellation_token.cancelled() => None,
-        result = future => Some(result),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn cancellation_interrupts_pending_operation() {
-        let cancellation_token = CancellationToken::new();
-        let token_to_cancel = cancellation_token.clone();
-        tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            token_to_cancel.cancel();
-        });
-
-        let result = run_until_cancelled(&cancellation_token, std::future::pending::<()>()).await;
-
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn operation_result_is_returned_when_not_cancelled() {
-        let cancellation_token = CancellationToken::new();
-
-        let result = run_until_cancelled(&cancellation_token, async { 42 }).await;
-
-        assert_eq!(result, Some(42));
     }
 }
