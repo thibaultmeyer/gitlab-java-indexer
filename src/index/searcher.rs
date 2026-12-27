@@ -40,7 +40,7 @@ impl Searcher {
     /// # Panics
     ///
     /// Panics if the underlying Tantivy search execution fails.
-    pub fn is_git_ref_scanned(&self, project_id: u64, git_ref: &str) -> bool {
+    pub fn is_git_ref_indexed(&self, project_id: u64, git_ref: &str) -> bool {
         let doc_id = format!("scanned:{project_id}:{git_ref}");
         let doc_id_query =
             TermQuery::new(Term::from_field_text(self.fields.doc_id, &doc_id), IndexRecordOption::Basic);

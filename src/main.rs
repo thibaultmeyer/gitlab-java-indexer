@@ -1,7 +1,8 @@
 pub(crate) mod config;
 pub(crate) mod crawler;
+pub(crate) mod gitlab_client;
 pub(crate) mod index;
-pub(crate) mod parser;
+pub(crate) mod reconciliation;
 pub(crate) mod restapi;
 
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::config::AppConfig;
 use crate::crawler::create_crawler;
+use crate::gitlab_client::GitlabClientAsync;
+use crate::reconciliation::create_reconciliation;
 use crate::restapi::create_http_server;
 
 /// Application entry point.
@@ -57,9 +60,24 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
         shutdown_cancellation_token.cancel();
     });
 
+    // Create the Gitlab client
+    let gitlab_client =
+        Arc::new(GitlabClientAsync::new(&app_config.gitlab.host, &app_config.gitlab.token).await);
+
     // Start the crawler.
-    let crawler = create_crawler(app_config.crawler, cancellation_token.clone(), indexer, searcher.clone());
+    let (channel_sender, crawler) =
+        create_crawler(gitlab_client.clone(), cancellation_token.clone(), indexer, searcher.clone());
     let crawler_task = tokio::spawn(crawler);
+
+    // Start the reconciliation
+    let reconciliation = create_reconciliation(
+        gitlab_client.clone(),
+        cancellation_token.clone(),
+        searcher.clone(),
+        channel_sender.clone(),
+        app_config.crawler.gitlab_project,
+    );
+    tokio::spawn(reconciliation);
 
     // Start the HTTP server.
     let http_server = create_http_server(app_config.http, cancellation_token.clone(), searcher);
@@ -112,13 +130,13 @@ fn initialize_tokio_runtime(app_config: &AppConfig) -> tokio::runtime::Runtime {
 /// Panics if the process fails to register the OS signal handlers.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        signal::ctrl_c().await.expect("Can't listen for Ctrl+C");
+        signal::ctrl_c().await.expect("failed to listen Ctrl+C");
     };
 
     #[cfg(unix)]
     let terminate = async {
         signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("Can't listen for SIGTERM")
+            .expect("failed to listen SIGTERM")
             .recv()
             .await;
     };

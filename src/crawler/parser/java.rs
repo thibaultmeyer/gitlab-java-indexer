@@ -28,10 +28,10 @@ use regex::Regex;
 ///     }
 /// "#;
 ///
-/// let types = extract_all(code);
+/// let types = extract_all_fqcns(code);
 /// assert_eq!(types, vec!["com.example.Outer", "com.example.Outer\$Inner"]);
 /// ```
-pub fn extract_all(source: &str) -> Vec<String> {
+pub fn extract_all_fqcns(source: &str) -> Vec<String> {
     // Compile each regular expression only once.
     static PKG_RE: OnceLock<Regex> = OnceLock::new();
     static TYPE_RE: OnceLock<Regex> = OnceLock::new();
@@ -207,7 +207,7 @@ mod tests {
             class PackagePrivateHelper {}
             "#;
 
-        let result = extract_all(java_code);
+        let result = extract_all_fqcns(java_code);
         assert_eq!(
             result,
             vec![
