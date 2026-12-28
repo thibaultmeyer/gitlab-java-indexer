@@ -47,7 +47,7 @@ pub fn create_http_server(
         let listener = tokio::net::TcpListener::bind(format!("{}:{}", http_config.host, http_config.port))
             .await
             .unwrap();
-        info!("Listening on: {}", listener.local_addr().unwrap());
+        info!(bind_http = %listener.local_addr().unwrap(), "HTTP server is ready to serve");
 
         // Start Axum HTTP server
         axum::serve(listener, router)

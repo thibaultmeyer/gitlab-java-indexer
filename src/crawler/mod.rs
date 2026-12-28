@@ -119,7 +119,7 @@ async fn index_project(
     project_id: u64,
     git_ref: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    info!("Indexing project {} ({})", project_id, git_ref);
+    info!(project_id, tag = &git_ref, "Indexing project");
     let mut indexed_doc_before_commit = 50;
     for tree_entry in gitlab_client.get_tree(cancellation_token, project_id, &git_ref).await? {
         if cancellation_token.is_cancelled() {

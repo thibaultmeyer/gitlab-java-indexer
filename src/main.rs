@@ -60,7 +60,7 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
         shutdown_cancellation_token.cancel();
     });
 
-    // Create the Gitlab client
+    // Create the Gitlab client.
     let gitlab_client =
         Arc::new(GitlabClientAsync::new(&app_config.gitlab.host, &app_config.gitlab.token).await);
 
@@ -69,7 +69,7 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
         create_crawler(gitlab_client.clone(), cancellation_token.clone(), indexer, searcher.clone());
     let crawler_task = tokio::spawn(crawler);
 
-    // Start the reconciliation
+    // Start the reconciliation.
     let reconciliation = create_reconciliation(
         gitlab_client.clone(),
         cancellation_token.clone(),
