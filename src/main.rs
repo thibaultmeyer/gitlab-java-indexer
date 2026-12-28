@@ -80,7 +80,8 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
     tokio::spawn(reconciliation);
 
     // Start the HTTP server.
-    let http_server = create_http_server(app_config.http, cancellation_token.clone(), searcher);
+    let http_server =
+        create_http_server(app_config.http, cancellation_token.clone(), searcher, channel_sender);
     let http_task = tokio::spawn(http_server);
 
     // Wait for both tasks (crawler, http) to finish.
