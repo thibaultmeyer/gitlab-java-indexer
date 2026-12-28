@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use gitlab::api::projects::Projects;
 use gitlab::api::projects::repository::tags::Tags;
 use gitlab::api::{ApiError, AsyncClient, AsyncQuery, projects};
 use gitlab::{AsyncGitlab, GitlabBuilder, api};
@@ -8,7 +9,7 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use crate::gitlab_client::entity::{TagEntry, TreeEntry};
+use crate::gitlab_client::entity::{ProjectEntry, TagEntry, TreeEntry};
 
 /// Asynchronous wrapper around the GitLab API client.
 ///
@@ -33,6 +34,40 @@ impl GitlabClientAsync {
     pub async fn new(host: &str, token: &str) -> Self {
         let client = GitlabBuilder::new(host, token).build_async().await.unwrap();
         GitlabClientAsync { client }
+    }
+
+    /// Retrieves the numeric IDs of all non-archived GitLab projects the authenticated user is a member of.
+    ///
+    /// Automatically handles pagination to collect every matching project across all pages.
+    ///
+    /// # Arguments
+    ///
+    /// * `cancellation_token` - Token used to abort the request if cancellation is requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the projects endpoint cannot be built, if the network or GitLab API
+    /// request fails, or if the query fails to return results without being cancelled.
+    pub async fn find_all_project_ids(
+        &self,
+        cancellation_token: &CancellationToken,
+    ) -> Result<Vec<u64>, Box<dyn std::error::Error + Send + Sync>> {
+        let project_endpoint = Projects::builder().archived(false).membership(true).build()?;
+        let Some(project_entries): Option<Vec<ProjectEntry>> = query_with_rate_limit_async(
+            &api::paged(project_endpoint, api::Pagination::All),
+            &self.client,
+            cancellation_token,
+        )
+        .await?
+        else {
+            if cancellation_token.is_cancelled() {
+                // Not an error, just return empty result
+                return Ok(Vec::new());
+            }
+            return Err("failed to fetch project ids".into());
+        };
+
+        Ok(project_entries.into_iter().map(|p| p.id).collect())
     }
 
     /// Retrieves all tag names for a given GitLab project.
@@ -68,7 +103,7 @@ impl GitlabClientAsync {
             return Err(format!("failed to fetch tags for project '{}'", project_id).into());
         };
 
-        Ok(tag_entries.into_iter().map(|e| e.name).collect())
+        Ok(tag_entries.into_iter().map(|t| t.name).collect())
     }
 
     /// Recursively retrieves the full repository tree for a project at a specific Git reference.

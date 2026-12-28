@@ -1,15 +1,11 @@
 use config::{Config, ConfigError, Environment, File};
 use serde::Deserialize;
 
-use crate::config::{CrawlerConfig, GitlabConfig, HttpConfig, IndexConfig, TokioRuntimeConfig};
+use crate::config::{GitlabConfig, HttpConfig, IndexConfig, TokioRuntimeConfig};
 
 /// Top-level application configuration.
 #[derive(Debug, Deserialize)]
 pub struct AppConfig {
-    /// Crawler configuration.
-    #[serde(default)]
-    pub crawler: CrawlerConfig,
-
     /// Gitlab configuration.
     #[serde(default)]
     pub gitlab: GitlabConfig,

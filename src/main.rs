@@ -75,7 +75,6 @@ async fn main_async(app_config: AppConfig) -> Result<(), Box<dyn std::error::Err
         cancellation_token.clone(),
         searcher.clone(),
         channel_sender.clone(),
-        app_config.crawler.gitlab_project,
     );
     tokio::spawn(reconciliation);
 

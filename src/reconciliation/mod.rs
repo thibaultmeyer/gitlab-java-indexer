@@ -8,23 +8,24 @@ use crate::crawler::task::{CrawlerTask, IndexProjectTask};
 use crate::gitlab_client::GitlabClientAsync;
 use crate::index::Searcher;
 
-/// Reconciles unscanned Git tags for a project and enqueues indexing tasks.
+/// Reconciles unscanned Git tags across all GitLab projects and enqueues indexing tasks.
 ///
-/// Fetches all tags for the specified GitLab project and checks whether each tag
-/// has already been indexed by the [`Searcher`]. Any tag not yet scanned is
-/// dispatched as a [`CrawlerTask::IndexProject`] message through `channel_sender`.
+/// Fetches all accessible project IDs from GitLab, retrieves the tags for each
+/// project, and checks whether each tag has already been indexed by the [`Searcher`].
+/// Any tag not yet scanned is dispatched as a [`CrawlerTask::IndexProject`] message
+/// through `channel_sender`.
 ///
-/// If fetching tags fails (and was not cancelled), the error is logged and the
-/// function returns early without dispatching any tasks. The loop also stops
-/// early if `cancellation_token` is triggered.
+/// If fetching project IDs or a project's tags fails (and was not cancelled),
+/// the error is logged and the function returns early, aborting the reconciliation
+/// for any remaining projects. The inner tag loop also stops early if
+/// `cancellation_token` is triggered.
 ///
 /// # Arguments
 ///
-/// * `gitlab_client` - Shared asynchronous GitLab API client used to fetch project tags.
-/// * `cancellation_token` - Token monitored to abort the reconciliation loop gracefully.
+/// * `gitlab_client` - Shared asynchronous GitLab API client used to fetch project IDs and tags.
+/// * `cancellation_token` - Token monitored to abort the reconciliation process gracefully.
 /// * `searcher` - Shared search index interface used to check if a Git reference is already indexed.
 /// * `channel_sender` - Async channel sender used to enqueue new indexing tasks.
-/// * `project_id` - Numeric ID of the target GitLab project.
 ///
 /// # Panics
 ///
@@ -35,28 +36,39 @@ pub async fn create_reconciliation(
     cancellation_token: CancellationToken,
     searcher: Arc<Searcher>,
     channel_sender: Sender<CrawlerTask>,
-    project_id: u64,
 ) {
-    let tags = match gitlab_client.find_all_tags(&cancellation_token, project_id).await {
-        Ok(tags) => tags,
+    let project_ids = match gitlab_client.find_all_project_ids(&cancellation_token).await {
+        Ok(project_ids) => project_ids,
         Err(err) => {
             if !cancellation_token.is_cancelled() {
-                error!(project_id, error = %err, "failed to fetch tags for project");
+                error!(error = %err, "failed to fetch project ids");
             }
             return;
         }
     };
 
-    for tag in tags {
-        if cancellation_token.is_cancelled() {
-            break;
-        } else if searcher.is_git_ref_indexed(project_id, &tag) {
-            continue;
-        }
+    for project_id in project_ids {
+        let tags = match gitlab_client.find_all_tags(&cancellation_token, project_id).await {
+            Ok(tags) => tags,
+            Err(err) => {
+                if !cancellation_token.is_cancelled() {
+                    error!(project_id, error = %err, "failed to fetch tags for project");
+                }
+                return;
+            }
+        };
 
-        channel_sender
-            .send(CrawlerTask::IndexProject(IndexProjectTask { project_id, git_ref: tag.to_owned() }))
-            .await
-            .unwrap()
+        for tag in tags {
+            if cancellation_token.is_cancelled() {
+                break;
+            } else if searcher.is_git_ref_indexed(project_id, &tag) {
+                continue;
+            }
+
+            channel_sender
+                .send(CrawlerTask::IndexProject(IndexProjectTask { project_id, git_ref: tag.to_owned() }))
+                .await
+                .unwrap()
+        }
     }
 }

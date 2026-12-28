@@ -1,5 +1,12 @@
 use serde::Deserialize;
 
+/// Represents a single project returned by the GitLab Projects API.
+#[derive(Debug, Deserialize)]
+pub struct ProjectEntry {
+    /// The unique ID of the project.
+    pub id: u64,
+}
+
 /// Represents a Git tag returned by the GitLab Tags API.
 #[derive(Debug, Deserialize)]
 pub struct TagEntry {
