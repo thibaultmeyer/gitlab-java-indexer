@@ -66,7 +66,7 @@ pub fn create_crawler(
                                 task.project_id,
                                 task.git_ref).await {
 
-                                error!(%error, "Project index failed");
+                                error!(%error, "project indexation failed");
                             }
                         },
                         None => {
